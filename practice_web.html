@@ -1,0 +1,284 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>下單練習</title>
+<script src="https://cdn.jsdelivr.net/npm/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#0f1218;color:#dde2ea;font:14px/1.5 "Microsoft JhengHei",system-ui,sans-serif;display:flex;height:100vh}
+#left{flex:1;display:flex;flex-direction:column;min-width:0}
+#bar{display:flex;gap:6px;padding:8px;flex-wrap:wrap;align-items:center;border-bottom:1px solid #262c37}
+button{background:#1c222d;color:#dde2ea;border:1px solid #323a49;border-radius:6px;padding:5px 11px;cursor:pointer;font:inherit}
+button.on{background:#2f5fd0;border-color:#5b87f0}
+button:disabled{opacity:.45;cursor:default}
+#wrap{position:relative;flex:1;min-height:0}
+#chart,#draw{position:absolute;inset:0}
+#draw{pointer-events:none;z-index:3}
+#hint{position:absolute;left:10px;top:8px;z-index:4;pointer-events:none;background:#1c222de6;color:#cdd6e6;border-radius:6px;padding:3px 10px}
+#hint:empty{display:none}
+#side{width:340px;border-left:1px solid #262c37;padding:12px;overflow:auto}
+h3{margin:14px 0 6px;font-size:14px;color:#9fb4e8}
+.row{display:flex;gap:6px;align-items:center;margin:5px 0}
+.row label{width:40px}
+input,textarea{flex:1;width:100%;background:#171c25;color:#dde2ea;border:1px solid #323a49;border-radius:6px;padding:5px 8px;font:inherit}
+.box{background:#171c25;border:1px solid #2b3240;border-radius:8px;padding:8px 10px;margin:8px 0;white-space:pre-wrap}
+.good{border-color:#2e8b57}.bad{border-color:#c0504d}
+.mut{color:#8b95a7;font-size:12.5px}
+.up{color:#35c28c}.down{color:#ef6b6b}
+@media(max-width:760px){body{flex-direction:column;height:auto}#left{height:65vh;flex:none}#side{width:auto;border:0}}
+</style>
+</head>
+<body>
+<div id="left">
+  <div id="bar">
+    <button data-tf="1h" class="tf on">1H</button><button data-tf="15m" class="tf">15M</button>
+    <span style="width:12px"></span>
+    <button data-tool="hline" class="tool">水平線</button>
+    <button data-tool="trend" class="tool">趨勢線</button>
+    <button data-tool="entry" class="tool">標進場</button>
+    <button data-tool="sl" class="tool">標停損</button>
+    <button data-tool="tp" class="tool">標停利</button>
+    <button id="undo">復原一條</button><button id="clear">清除畫線</button>
+  </div>
+  <div id="wrap"><div id="chart"></div><canvas id="draw"></canvas><div id="hint"></div></div>
+</div>
+<div id="side">
+  <div><b>BTCUSDT 永續</b>　<span id="price">-</span></div>
+  <div class="mut" id="ind">-</div>
+  <h3>我的判斷</h3>
+  <div class="row"><button class="dir" data-d="long">做多</button><button class="dir" data-d="short">做空</button><button class="dir" data-d="none">不下單</button></div>
+  <div class="row"><label>進場</label><input id="entry" inputmode="decimal"></div>
+  <div class="row"><label>停損</label><input id="sl" inputmode="decimal"></div>
+  <div class="row"><label>停利</label><input id="tp" inputmode="decimal"><button id="calc" title="用進場、停損算 1.5R">1.5R</button></div>
+  <textarea id="reason" rows="3" placeholder="理由（必填）"></textarea>
+  <div class="row"><button id="send">送出判斷</button></div>
+  <div id="result"></div>
+  <h3>目前單況</h3>
+  <div id="live" class="box">讀取中…</div>
+  <h3>歷史紀錄</h3>
+  <div class="mut" id="count"></div>
+  <div id="history"></div>
+  <div class="mut" style="margin-top:12px">虛擬資金。限價碰到就算成交，未計資金費，結果偏樂觀。圖上時間為台灣時間。灰色 K 棒尚未收盤，不能拿來判斷。</div>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+const TZ = 8 * 3600;
+const KEY = "practice-drawings-v1";
+let tf = "1h", bars = [], tool = null, dir = null, pending = null, drag = null, lastStatus = null, loadSeq = 0, mouse = null;
+let draws = [];
+try { draws = JSON.parse(localStorage.getItem(KEY)) || []; } catch (e) {}
+const saveDraws = () => { try { localStorage.setItem(KEY, JSON.stringify(draws)); } catch (e) {} };
+
+const chart = LightweightCharts.createChart($("chart"), {
+  autoSize: true, layout: {background: {color: "#0f1218"}, textColor: "#aab3c2"},
+  grid: {vertLines: {color: "#1b212c"}, horzLines: {color: "#1b212c"}},
+  timeScale: {timeVisible: true, rightOffset: 8}, crosshair: {mode: 0}});
+const candles = chart.addCandlestickSeries({upColor: "#26a37a", downColor: "#d9534f", borderVisible: false, wickUpColor: "#26a37a", wickDownColor: "#d9534f"});
+const emaLine = chart.addLineSeries({color: "#f0b429", lineWidth: 2, priceLineVisible: false, lastValueVisible: false});
+
+const MARKS = {entry: ["#4f8cff", "進場"], sl: ["#ef6b6b", "停損"], tp: ["#35c28c", "停利"]};
+const priceLines = {};
+function syncMarks() {
+  for (const k in MARKS) {
+    if (priceLines[k]) { candles.removePriceLine(priceLines[k]); delete priceLines[k]; }
+    const v = parseFloat($(k).value);
+    if (v > 0) priceLines[k] = candles.createPriceLine({price: v, color: MARKS[k][0], lineWidth: 2, lineStyle: 2, title: MARKS[k][1]});
+  }
+}
+Object.keys(MARKS).forEach(k => $(k).addEventListener("input", syncMarks));
+
+function emaCalc(v, n) {
+  const out = []; let e = 0; const k = 2 / (n + 1);
+  v.forEach((x, i) => { if (i < n) { e += x / n; out.push(i === n - 1 ? e : null); } else { e = x * k + e * (1 - k); out.push(e); } });
+  return out;
+}
+function atrCalc(b, n) {
+  const tr = b.slice(1).map((x, i) => Math.max(x[2] - x[3], Math.abs(x[2] - b[i][4]), Math.abs(x[3] - b[i][4])));
+  let a = tr.slice(0, n).reduce((s, x) => s + x, 0) / n;
+  tr.slice(n).forEach(x => a = (a * (n - 1) + x) / n);
+  return a;
+}
+const barSec = () => tf === "1h" ? 3600 : 900;
+
+async function loadBars(fit) {
+  const seq = ++loadSeq, want = tf;
+  const r = await fetch("/api/klines?tf=" + want); const d = await r.json();
+  if (!r.ok) throw new Error(d.error);
+  if (seq !== loadSeq || want !== tf) return;
+  bars = d;
+  const now = Date.now(), size = barSec() * 1000;
+  candles.setData(bars.map(b => {
+    const c = {time: b[0] / 1000 + TZ, open: b[1], high: b[2], low: b[3], close: b[4]};
+    if (b[0] + size > now) Object.assign(c, {color: "#6b7385", wickColor: "#6b7385"});
+    return c;
+  }));
+  const done = bars.filter(b => b[0] + size <= now);
+  const e = emaCalc(done.map(b => b[4]), 50);
+  emaLine.setData(done.map((b, i) => ({time: b[0] / 1000 + TZ, value: e[i]})).filter(p => p.value !== null));
+  const last = done.length - 1;
+  $("ind").textContent = `${tf.toUpperCase()} 已收盤：收 ${done[last][4].toFixed(1)}｜EMA50 ${e[last].toFixed(1)}｜10 根前 EMA50 ${e[last - 10].toFixed(1)}｜ATR14 ${atrCalc(done, 14).toFixed(1)}`;
+  if (fit) chart.timeScale().setVisibleLogicalRange({from: bars.length - 130, to: bars.length + 8});
+}
+
+// ── 畫線：以(時間, 價格)儲存，切換週期仍在同一位置 ──
+const xOfTime = t => {
+  if (!bars.length) return null;
+  const size = barSec(), first = bars[0][0] / 1000;
+  let lo = 0, hi = bars.length - 1;
+  if (t >= bars[hi][0] / 1000) lo = hi + (t - bars[hi][0] / 1000) / size;
+  else if (t <= first) lo = (t - first) / size;
+  else { while (hi - lo > 1) { const m = (lo + hi) >> 1; bars[m][0] / 1000 <= t ? lo = m : hi = m; } lo += (t - bars[lo][0] / 1000) / size; }
+  const base = Math.floor(lo), x0 = chart.timeScale().logicalToCoordinate(base), x1 = chart.timeScale().logicalToCoordinate(base + 1);
+  return x0 === null || x1 === null ? null : x0 + (x1 - x0) * (lo - base);
+};
+const timeAtX = x => {
+  const l = chart.timeScale().coordinateToLogical(x);
+  if (l === null || !bars.length) return null;
+  const i = Math.max(0, Math.min(bars.length - 1, Math.round(l)));
+  return bars[i][0] / 1000 + (Math.round(l) - i) * barSec();
+};
+const cv = $("draw"), g = cv.getContext("2d");
+function paint() {
+  const w = $("wrap").clientWidth, h = $("wrap").clientHeight, r = window.devicePixelRatio || 1;
+  if (cv.width !== Math.round(w * r) || cv.height !== Math.round(h * r)) { cv.width = w * r; cv.height = h * r; cv.style.width = w + "px"; cv.style.height = h + "px"; }
+  g.setTransform(r, 0, 0, r, 0, 0); g.clearRect(0, 0, w, h);
+  g.save(); g.beginPath();
+  g.rect(0, 0, w - chart.priceScale("right").width(), h - chart.timeScale().height()); g.clip();
+  g.lineWidth = 1.5; g.font = "12px sans-serif";
+  const line = (a, b, color) => { g.strokeStyle = color; g.beginPath(); g.moveTo(...a); g.lineTo(...b); g.stroke(); };
+  draws.forEach(d => {
+    if (d.type === "hline") {
+      const y = candles.priceToCoordinate(d.p);
+      if (y !== null) { line([0, y], [w, y], "#c9a0ff"); g.fillStyle = "#c9a0ff"; g.fillText(d.p.toFixed(1), 6, y - 4); }
+    } else {
+      const a = [xOfTime(d.t1), candles.priceToCoordinate(d.p1)], b = [xOfTime(d.t2), candles.priceToCoordinate(d.p2)];
+      if (![...a, ...b].includes(null)) line(a, b, "#5fd3e8");
+    }
+  });
+  if (pending && mouse) {
+    const a = [xOfTime(pending.t), candles.priceToCoordinate(pending.p)];
+    if (!a.includes(null)) line(a, [mouse.x, mouse.y], "#5fd3e8");
+  }
+  g.restore();
+  requestAnimationFrame(paint);
+}
+
+const HINT = {hline: "點一下放水平線", trend: "點起點，再點終點", entry: "點一下標進場價（之後可拖曳）", sl: "點一下標停損價（之後可拖曳）", tp: "點一下標停利價（之後可拖曳）"};
+function setTool(t) {
+  tool = t; pending = null;
+  document.querySelectorAll(".tool").forEach(b => b.classList.toggle("on", b.dataset.tool === t));
+  $("hint").textContent = t ? HINT[t] : "";
+}
+document.querySelectorAll(".tool").forEach(b => b.onclick = () => setTool(tool === b.dataset.tool ? null : b.dataset.tool));
+$("undo").onclick = () => { draws.pop(); saveDraws(); };
+$("clear").onclick = () => { if (confirm("清除所有畫線？（進場、停損、停利標記不受影響）")) { draws = []; saveDraws(); } };
+addEventListener("keydown", e => { if (e.key === "Escape") setTool(null); });
+
+const pos = e => { const r = $("wrap").getBoundingClientRect(); return {x: e.clientX - r.left, y: e.clientY - r.top}; };
+const nearMark = y => Object.keys(priceLines).find(k => Math.abs(candles.priceToCoordinate(parseFloat($(k).value)) - y) < 7);
+const setMark = (k, y) => { const p = candles.coordinateToPrice(y); if (p !== null) { $(k).value = p.toFixed(1); syncMarks(); } };
+const wrap = $("wrap");
+wrap.addEventListener("pointerdown", e => {
+  if (e.button !== 0) return;
+  const m = pos(e);
+  if (!tool) {
+    const k = nearMark(m.y);
+    if (k) { drag = k; chart.applyOptions({handleScroll: false, handleScale: false}); e.stopPropagation(); e.preventDefault(); }
+    return;
+  }
+  const p = candles.coordinateToPrice(m.y), t = timeAtX(m.x);
+  if (p === null || m.x > wrap.clientWidth - chart.priceScale("right").width()) return;
+  if (MARKS[tool]) { setMark(tool, m.y); setTool(null); }
+  else if (tool === "hline") { draws.push({type: "hline", p}); saveDraws(); setTool(null); }
+  else if (t !== null) {
+    if (!pending) pending = {t, p};
+    else { draws.push({type: "trend", t1: pending.t, p1: pending.p, t2: t, p2: p}); saveDraws(); setTool(null); }
+  }
+}, true);
+wrap.addEventListener("mousedown", e => { if (drag) { e.stopPropagation(); e.preventDefault(); } }, true);
+addEventListener("pointermove", e => { mouse = pos(e); if (drag) setMark(drag, mouse.y); });
+addEventListener("pointerup", () => { if (drag) { drag = null; chart.applyOptions({handleScroll: true, handleScale: true}); } });
+
+document.querySelectorAll(".tf").forEach(b => b.onclick = () => {
+  tf = b.dataset.tf; pending = null;
+  document.querySelectorAll(".tf").forEach(x => x.classList.toggle("on", x === b));
+  loadBars(true).catch(showError);
+});
+document.querySelectorAll(".dir").forEach(b => b.onclick = () => {
+  dir = b.dataset.d;
+  document.querySelectorAll(".dir").forEach(x => x.classList.toggle("on", x === b));
+});
+$("calc").onclick = () => {
+  const e = parseFloat($("entry").value), s = parseFloat($("sl").value);
+  if (e > 0 && s > 0) { $("tp").value = (e + 1.5 * (e - s)).toFixed(1); syncMarks(); }
+};
+
+function box(text, cls) { const d = document.createElement("div"); d.className = "box " + (cls || ""); d.textContent = text; return d; }
+function showError(e) { $("hint").textContent = "連線失敗：" + e.message; }
+
+$("send").onclick = async () => {
+  const out = $("result");
+  if (!dir) return out.replaceChildren(box("先選做多、做空或不下單。", "bad"));
+  if (!$("reason").value.trim()) return out.replaceChildren(box("請寫理由。", "bad"));
+  if (!confirm("送出後會記下這次判斷，不能撤回。確定送出？")) return;
+  $("send").disabled = true;
+  try {
+    const body = {side: dir === "none" ? null : dir, entry: $("entry").value, sl: $("sl").value, tp: $("tp").value, reason: $("reason").value};
+    const r = await fetch("/api/submit", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+    const d = await r.json();
+    if (!r.ok) out.replaceChildren(box(d.error, "bad"));
+    else if (d.wrong.length) out.replaceChildren(box("不符合的步驟：" + d.wrong.join("、") + "\n" + d.answer + "\n（這次沒有掛單）", "bad"));
+    else {
+      out.replaceChildren(box("判斷符合規則。" + (d.placed ? "已掛單，價位用規則算出的值。" : "") + "\n" + d.answer, "good"));
+      $("reason").value = "";
+      if (d.placed) { ["entry", "sl", "tp"].forEach(k => $(k).value = ""); syncMarks(); }
+    }
+    await loadStatus();
+  } catch (e) { out.replaceChildren(box("送出失敗：" + e.message, "bad")); }
+  $("send").disabled = false;
+};
+
+const NAME = {PENDING: "掛單中", OPEN: "持倉中", CLOSED: "已平倉", CANCELLED: "已取消"};
+const when = ms => new Date(ms).toLocaleString("zh-TW", {timeZone: "Asia/Taipei", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false});
+const sideName = s => s === "long" ? "做多" : "做空";
+let orderLines = [];
+async function loadStatus() {
+  const r = await fetch("/api/status"); const d = await r.json();
+  if (!r.ok) throw new Error(d.error);
+  $("price").textContent = d.price.toFixed(1);
+  $("count").textContent = `成交且結束 ${d.done} / ${d.target} 筆｜判斷核對 ${d.checks} 次，全對 ${d.correct} 次`;
+  const act = d.orders.find(o => o.status === "PENDING" || o.status === "OPEN");
+  orderLines.forEach(l => candles.removePriceLine(l)); orderLines = [];
+  if (act) {
+    [["entry", "單·進場", "#4f8cff"], ["sl", "單·停損", "#ef6b6b"], ["tp", "單·停利", "#35c28c"]].forEach(([k, t, c]) =>
+      orderLines.push(candles.createPriceLine({price: act[k], color: c, lineWidth: 1, lineStyle: 0, title: t})));
+    let s = `#${act.id} ${sideName(act.side)}｜${NAME[act.status]}\n進場 ${act.entry}\n停損 ${act.sl}\n停利 ${act.tp}\n`;
+    if (act.status === "PENDING") {
+      const gap = (d.price - act.entry) / d.price * 100;
+      s += `現價距進場 ${Math.abs(gap).toFixed(2)}%\n最晚 ${when(act.expires_ms)} 取消（1H 條件消失會提早取消）`;
+    } else s += `成交 ${when(act.fill_ms)}\n浮動損益 ${act.float_pnl >= 0 ? "+" : ""}${act.float_pnl.toFixed(2)} U（價格 ${act.float_r >= 0 ? "+" : ""}${act.float_r.toFixed(2)}R）`;
+    $("live").textContent = s;
+    $("live").className = "box " + (act.status === "OPEN" ? (act.float_pnl >= 0 ? "good" : "bad") : "");
+  } else { $("live").textContent = "沒有掛單或持倉。"; $("live").className = "box"; }
+  const key = d.orders.map(o => o.id + o.status).join();
+  if (lastStatus !== null && key !== lastStatus) { document.title = "● 單況有更新｜下單練習"; $("hint").textContent = "單況有更新，看右側"; }
+  lastStatus = key;
+  $("history").replaceChildren(...d.orders.filter(o => o !== act).reverse().map(o => {
+    let s = `#${o.id} ${when(o.created_ms)} ${sideName(o.side)}｜${NAME[o.status]}`;
+    if (o.status === "CLOSED") s += `（${o.exit_why}，${o.pnl >= 0 ? "+" : ""}${o.pnl.toFixed(2)} U）`;
+    if (o.status === "CANCELLED") s += `（${o.exit_why}）`;
+    return box(s + "\n理由：" + o.reason, o.status === "CLOSED" ? (o.pnl >= 0 ? "good" : "bad") : "");
+  }));
+}
+addEventListener("focus", () => document.title = "下單練習");
+
+paint();
+loadBars(true).catch(showError);
+loadStatus().catch(showError);
+setInterval(() => loadBars(false).catch(showError), 5000);
+setInterval(() => loadStatus().catch(showError), 10000);
+</script>
+</body>
+</html>

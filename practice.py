@@ -11,7 +11,7 @@ import duel
 from duel import MIN, FEE_SIDE, SLIP, now_ms, tw, klines, minute_bars, last_price
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-STATE = os.path.join(HERE, "practice_state.json")
+STATE = os.environ.get("PRACTICE_STATE") or os.path.join(HERE, "practice_state.json")
 VERSION = "v1"
 SYM = "BTC"
 HOUR, M15 = 60 * MIN, 15 * MIN
@@ -222,6 +222,25 @@ def show_answer(a):
         tw(a["stop_pivot_ms"]), a["atr"], a["tp"], a["dist_pct"] * 100))
 
 
+def submit(st, side, vals, reason):
+    """核對一次判斷；全對且要下單就掛單。呼叫前要先 settle，呼叫後要 save。"""
+    if any(x["status"] in ("PENDING", "OPEN") for x in st["orders"]):
+        raise ValueError("已有一張掛單或持倉（同時只能一張）。")
+    t, a = live_answer()
+    wrong = grade(a, side, *vals)
+    st["attempts"].append(dict(ms=t, side=side, entry=vals[0], sl=vals[1], tp=vals[2], reason=reason,
+                               wrong=wrong, answer=a))
+    order = None
+    if side and not wrong:
+        order = dict(id=st["next_id"], version=VERSION, side=side, entry=round(a["entry"], 2),
+                     sl=round(a["sl"], 2), tp=round(a["tp"], 2), reason=reason, status="PENDING",
+                     created_ms=t, last_ms=(t // MIN) * MIN, fill_ms=None, qty=None, control=None,
+                     exit_ms=None, exit_px=None, exit_why=None, pnl=None)
+        st["next_id"] += 1
+        st["orders"].append(order)
+    return dict(wrong=wrong, answer=a, order=order)
+
+
 def show(st):
     filled = [o for o in st["orders"] if o.get("fill_ms")]
     done = [o for o in filled if o["status"] == "CLOSED"]
@@ -260,29 +279,20 @@ def main():
     st = load(); settle(st); save(st)
     if args.cmd == "status":
         show(st); return
-    if any(x["status"] in ("PENDING", "OPEN") for x in st["orders"]):
-        sys.exit("拒絕：已有一張掛單或持倉（同時只能一張）。")
-    t, a = live_answer()
     side = args.side if args.cmd == "order" else None
     vals = (args.entry, args.sl, args.tp) if side else (None, None, None)
-    wrong = grade(a, side, *vals)
-    st["attempts"].append(dict(ms=t, side=side, entry=vals[0], sl=vals[1], tp=vals[2], reason=args.reason,
-                               wrong=wrong, answer=a))
-    if wrong:
-        save(st)
-        print("不符合的步驟：" + "、".join(wrong))
-        show_answer(a)
-        return
-    print("判斷符合規則。")
-    show_answer(a)
-    if side:
-        st["orders"].append(dict(id=st["next_id"], version=VERSION, side=side, entry=round(a["entry"], 2),
-                                 sl=round(a["sl"], 2), tp=round(a["tp"], 2), reason=args.reason, status="PENDING",
-                                 created_ms=t, last_ms=(t // MIN) * MIN, fill_ms=None, qty=None, control=None,
-                                 exit_ms=None, exit_px=None, exit_why=None, pnl=None))
-        st["next_id"] += 1
-        print("已掛單（照規則算出的價位記錄）。")
+    try:
+        r = submit(st, side, vals, args.reason)
+    except ValueError as e:
+        sys.exit("拒絕：%s" % e)
     save(st)
+    if r["wrong"]:
+        print("不符合的步驟：" + "、".join(r["wrong"]))
+    else:
+        print("判斷符合規則。")
+    show_answer(r["answer"])
+    if r["order"]:
+        print("已掛單（照規則算出的價位記錄）。")
 
 
 if __name__ == "__main__":

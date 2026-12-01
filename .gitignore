@@ -74,3 +74,5 @@ paper_manual_closed.csv
 
 # 固定規則練習帳本(個人紀錄)
 practice_state.json
+practice_auto_state.json
+practice_auto.lock

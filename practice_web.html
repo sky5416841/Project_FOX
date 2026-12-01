@@ -27,6 +27,11 @@ input,textarea{flex:1;width:100%;background:#171c25;color:#dde2ea;border:1px sol
 .good{border-color:#2e8b57}.bad{border-color:#c0504d}
 .mut{color:#8b95a7;font-size:12.5px}
 .up{color:#35c28c}.down{color:#ef6b6b}
+details.rules{background:#171c25;border:1px solid #3b4a6b;border-radius:8px;padding:6px 10px;margin:8px 0}
+details.rules summary{cursor:pointer;color:#ffd54a;font-weight:bold}
+details.rules ol{margin:6px 0 2px;padding-left:20px}
+details.rules li{margin:5px 0}
+details.rules .no{color:#ef6b6b}
 @media(max-width:760px){body{flex-direction:column;height:auto}#left{height:65vh;flex:none}#side{width:auto;border:0}}
 </style>
 </head>
@@ -47,6 +52,23 @@ input,textarea{flex:1;width:100%;background:#171c25;color:#dde2ea;border:1px sol
 <div id="side">
   <div><b>BTCUSDT 永續</b>　<span id="price">-</span></div>
   <div class="mut" id="ind">-</div>
+  <details class="rules" open>
+    <summary>規則 v1（鎖定，中途不改）</summary>
+    <ol>
+      <li><b>1H 看方向</b>（只用已收盤 K 棒）<br>
+        收盤 &gt; EMA50 <b>且</b> EMA50 &gt; 10 根前 → 只做<span class="up">多</span><br>
+        收盤 &lt; EMA50 <b>且</b> EMA50 &lt; 10 根前 → 只做<span class="down">空</span><br>
+        其他 → <b>不下單</b>，到此結束</li>
+      <li><b>15M 找進場</b>：從右往左找「轉折點」<br>
+        多：現價<b>下方</b>、時間上最近的轉折<b>低點</b>；空：現價<b>上方</b>的轉折<b>高點</b>。限價單<br>
+        轉折低點 = 最低點比左右各 2 根都低（高點相反）</li>
+      <li><b>1H 找停損</b>：進場價<b>下方</b>最近的 1H 轉折低點，再往下 <b>0.1×ATR14</b>（空單相反）<br>
+        距離 &lt; 0.6% 或 &gt; 3% → <span class="no">跳過不做</span></li>
+      <li><b>停利</b> = 進場 ± 距離 × <b>1.5</b>（按「1.5R」）</li>
+      <li><b>紀律</b>：每筆風險 1%｜同時只一張｜掛單 24 小時沒成交、或 1H 整點方向不成立就取消｜<span class="no">不追價、成交後不改停損停利、不加倉、不提早出場</span></li>
+    </ol>
+    <div class="mut">40 筆成交且結束前，不看總績效、不下結論。規則是為了讓成績可以檢查，不代表會賺。</div>
+  </details>
   <h3>我的判斷</h3>
   <div class="row"><button class="dir" data-d="long">做多</button><button class="dir" data-d="short">做空</button><button class="dir" data-d="none">不下單</button></div>
   <div class="row"><label>進場</label><input id="entry" inputmode="decimal"></div>

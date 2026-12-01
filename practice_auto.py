@@ -29,7 +29,9 @@ def make_order(st, t, a):
     o = dict(id=st["next_id"], version=P.VERSION, side=a["side"], entry=round(a["entry"], 2),
              sl=round(a["sl"], 2), tp=round(a["tp"], 2), reason=REASON, status="PENDING",
              created_ms=t, last_ms=(t // MIN) * MIN, fill_ms=None, qty=None, control=None,
-             exit_ms=None, exit_px=None, exit_why=None, pnl=None, auto=True)
+             exit_ms=None, exit_px=None, exit_why=None, pnl=None, auto=True,
+             entry_pivot_ms=a.get("entry_pivot_ms"), stop_pivot=a.get("stop_pivot"),
+             stop_pivot_ms=a.get("stop_pivot_ms"), atr=a.get("atr"), posted=[])
     st["next_id"] += 1
     st["orders"].append(o)
     return o
@@ -56,6 +58,34 @@ def run():
                 o["id"], P.SIDE_TW[o["side"]], o["entry"], o["sl"], o["tp"], a["dist_pct"] * 100)
     P.save(st)
     print("%s %s" % (tw(now_ms()), msg))
+    announce(st)
+
+
+def announce(st):
+    """把還沒發過的事件（掛單／成交／結束或取消）畫成圖發到 Discord。發圖失敗不影響交易紀錄，下個小時會再試。"""
+    here = os.path.dirname(os.path.abspath(__file__))
+    todo = []
+    for o in st["orders"]:
+        posted = o.setdefault("posted", [])
+        need = ["placed"] + (["filled"] if o.get("fill_ms") else []) + \
+               (["closed"] if o["status"] == "CLOSED" else ["cancelled"] if o["status"] == "CANCELLED" else [])
+        todo += [(o, s) for s in need if s not in posted]
+    if not todo:
+        return
+    import practice_chart as C
+    url = C.webhook_url(here)
+    if not url:
+        print("沒有 discord_webhook.txt，略過發圖")
+        return
+    for o, s in todo:
+        try:
+            C.post_image(url, C.caption(o, s), C.render(o, s, now_ms()), "auto%d_%s.png" % (o["id"], s))
+            o["posted"].append(s)
+            P.save(st)
+            print("已發圖 #%d %s" % (o["id"], s))
+        except Exception as e:
+            print("發圖失敗 #%d %s：%r" % (o["id"], s, e)[:300])
+            break
 
 
 def main():

@@ -4,17 +4,21 @@
 跟手動練習（practice.py / practice_web.py）完全分開：狀態檔是 practice_auto_state.json，兩邊不互相影響。
 規則與成交/成本假設直接沿用 practice.py（v1 鎖定，不得改；要改就開 v2 重算）。
 用法：python practice_auto.py          每小時由排程呼叫一次（可手動跑，重複跑不會重複掛單）
-      python practice_auto.py status   看進度（滿 40 筆前不顯示績效）"""
+      python practice_auto.py status   看進度（滿 40 筆前不顯示績效）
+      python practice_auto.py v2 [status]   v2 平行版：多一條「停損距離 < 1×ATR14(1H) 不下單」，帳本分開（PRACTICE.md）"""
 import os, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-os.environ.setdefault("PRACTICE_STATE", os.path.join(HERE, "practice_auto_state.json"))   # 必須在 import practice 之前
+VER = "v2" if "v2" in sys.argv[1:] else "v1"
+SUFFIX = "" if VER == "v1" else "_" + VER
+os.environ["PRACTICE_STATE"] = os.path.join(HERE, "practice_auto%s_state.json" % SUFFIX)   # 必須在 import practice 之前
 sys.path.insert(0, HERE)
 import practice as P
 from duel import MIN, now_ms, tw
 
-LOCK = os.path.join(HERE, "practice_auto.lock")
-REASON = "自動：規則 v1 算出的價位"
+LOCK = os.path.join(HERE, "practice_auto%s.lock" % SUFFIX)
+REASON = "自動：規則 %s 算出的價位" % VER
+V2_MIN_ATR = 1.0      # v2 唯一差異：停損距離至少 1×ATR14(1H)；2026/12/23 登記，不得改
 
 
 def take_lock():
@@ -26,7 +30,7 @@ def take_lock():
 
 
 def make_order(st, t, a):
-    o = dict(id=st["next_id"], version=P.VERSION, side=a["side"], entry=round(a["entry"], 2),
+    o = dict(id=st["next_id"], version=VER, side=a["side"], entry=round(a["entry"], 2),
              sl=round(a["sl"], 2), tp=round(a["tp"], 2), reason=REASON, status="PENDING",
              created_ms=t, last_ms=(t // MIN) * MIN, fill_ms=None, qty=None, control=None,
              exit_ms=None, exit_px=None, exit_why=None, pnl=None, auto=True,
@@ -47,6 +51,8 @@ def run():
         msg = "已有掛單或持倉，不掛新單"
     else:
         t, a = P.live_answer()
+        if VER == "v2" and a["side"] and abs(a["entry"] - a["sl"]) < V2_MIN_ATR * a["atr"]:
+            a = dict(side=None, why="v2：停損距離小於 1×ATR，跳過")
         if a["side"] is None:
             key = "停損距離不在 0.6%～3%" if a["why"].startswith("停損距離") else a["why"]
             st["auto_ticks"][key] = st["auto_ticks"].get(key, 0) + 1
@@ -56,8 +62,9 @@ def run():
             st["auto_ticks"]["掛單"] = st["auto_ticks"].get("掛單", 0) + 1
             msg = "掛單 #%d %s 進場 %.1f 停損 %.1f 停利 %.1f（停損距離 %.2f%%）" % (
                 o["id"], P.SIDE_TW[o["side"]], o["entry"], o["sl"], o["tp"], a["dist_pct"] * 100)
+    st["version"] = VER
     P.save(st)
-    print("%s %s" % (tw(now_ms()), msg))
+    print("%s [%s] %s" % (tw(now_ms()), VER, msg))
     announce(st)
 
 
@@ -79,7 +86,7 @@ def announce(st):
         return
     for o, s in todo:
         try:
-            C.post_image(url, C.caption(o, s), C.render(o, s, now_ms()), "auto%d_%s.png" % (o["id"], s))
+            C.post_image(url, C.caption(o, s), C.render(o, s, now_ms()), "auto%s%d_%s.png" % (SUFFIX, o["id"], s))
             o["posted"].append(s)
             P.save(st)
             print("已發圖 #%d %s" % (o["id"], s))
@@ -89,7 +96,7 @@ def announce(st):
 
 
 def main():
-    if len(sys.argv) > 1 and sys.argv[1] == "status":
+    if "status" in sys.argv[1:]:
         st = P.load()
         P.settle(st)
         P.save(st)

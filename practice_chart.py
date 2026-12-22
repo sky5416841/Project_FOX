@@ -104,7 +104,7 @@ def render(o, stage, end_ms):
     head = {"placed": "ORDER PLACED (limit, waiting for fill)", "filled": "FILLED", "cancelled": "CANCELLED: " + (o.get("exit_why_en") or "not filled / condition gone"),
             "closed": "CLOSED: " + ("TAKE PROFIT" if o.get("exit_why") == "停利" else "STOP LOSS")}[stage]
     dist = abs(o["entry"] - o["sl"]) / o["entry"] * 100
-    fig.suptitle(f"BTCUSDT perp | rule v1 AUTO #{o['id']} {'LONG' if long else 'SHORT'} | {head}\n"
+    fig.suptitle(f"BTCUSDT perp | rule {o.get('version', 'v1')} AUTO #{o['id']} {'LONG' if long else 'SHORT'} | {head}\n"
                  f"event {_hm(ev)} (Taipei) | stop distance {dist:.2f}% | 1.5R target | virtual money",
                  color="#eef1f6", fontsize=11, x=0.02, ha="left")
     fig.tight_layout(rect=(0, 0, 1, 0.94))
@@ -117,7 +117,8 @@ def render(o, stage, end_ms):
 def caption(o, stage):
     side = P.SIDE_TW[o["side"]]
     dist = abs(o["entry"] - o["sl"]) / o["entry"] * 100
-    base = f"#{o['id']} {side}｜進場 {o['entry']:,.1f}｜停損 {o['sl']:,.1f}｜停利 {o['tp']:,.1f}｜停損距離 {dist:.2f}%"
+    ver = o.get("version", "v1")
+    base = f"[{ver}] #{o['id']} {side}｜進場 {o['entry']:,.1f}｜停損 {o['sl']:,.1f}｜停利 {o['tp']:,.1f}｜停損距離 {dist:.2f}%"
     if stage == "placed":
         return f"📌 **自動版掛單** {base}\n時間 {tw(o['created_ms'])}（限價單，24 小時內碰到才成交）"
     if stage == "filled":
